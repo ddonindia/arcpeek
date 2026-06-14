@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::path::PathBuf;
+
 use tempfile::tempdir;
 
 #[test]

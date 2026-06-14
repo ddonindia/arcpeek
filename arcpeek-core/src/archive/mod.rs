@@ -104,7 +104,7 @@ pub fn create_reader(path: &Path) -> Result<Box<dyn ArchiveReader>> {
         ArchiveFormat::SevenZ => Box::new(sevenz::SevenZReader::new(path)),
         ArchiveFormat::Rar => Box::new(rar::RarReader::new(path)),
         ArchiveFormat::Iso9660 => Box::new(iso::IsoReader::new(path)?),
-        ArchiveFormat::Unsupported(ext) => {
+        ArchiveFormat::Unsupported(_ext) => {
             #[cfg(feature = "libarchive")]
             {
                 Box::new(crate::archive::libarchive::LibArchiveReader::new(path)?)
@@ -113,7 +113,7 @@ pub fn create_reader(path: &Path) -> Result<Box<dyn ArchiveReader>> {
             {
                 return Err(crate::error::Error::Unsupported(format!(
                     "Unsupported format: {} (libarchive fallback disabled)",
-                    ext
+                    _ext
                 )));
             }
         }

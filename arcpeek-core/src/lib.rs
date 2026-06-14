@@ -61,7 +61,7 @@
 //!     
 //!     let entries = reader.list_entries()?;
 //!     for entry in entries {
-//!         println!("Found file: {}", entry.path);
+//!         println!("Found file: {}", entry.path.display());
 //!     }
 //!     
 //!     Ok(())

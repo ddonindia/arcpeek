@@ -22,9 +22,7 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             artifact: arcpeek-linux-arm64
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            artifact: arcpeek-windows-x86_64.exe
+
           - target: x86_64-apple-darwin
             os: macos-15-intel
             artifact: arcpeek-macos-x86_64
@@ -46,6 +44,14 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfuse3-dev libarchive-dev pkg-config
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew update && brew install --cask macfuse
+
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
 
@@ -53,11 +59,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
-            cp "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}.exe" "artifacts/${{ matrix.artifact }}"
-          else
-            cp "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "artifacts/${{ matrix.artifact }}"
-          fi
+          cp "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "artifacts/${{ matrix.artifact }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

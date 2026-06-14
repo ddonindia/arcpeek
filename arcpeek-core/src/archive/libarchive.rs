@@ -98,7 +98,6 @@ impl ArchiveReader for LibArchiveReader {
                 source: None,
             })?;
 
-        let mut current_name = String::new();
         let mut found = false;
         let mut data = Vec::new();
         let mut current_offset: u64 = 0;
@@ -106,8 +105,7 @@ impl ArchiveReader for LibArchiveReader {
         for content in &mut iter {
             match content {
                 ArchiveContents::StartOfEntry(name, _) => {
-                    current_name = name.clone();
-                    if &current_name == target_name {
+                    if name == *target_name {
                         found = true;
                     }
                 }
