@@ -67,7 +67,8 @@ impl IndexCache {
             return Ok(None);
         }
 
-        if let Ok((header, entries_data)) = bincode::deserialize::<(IndexHeader, Vec<ArchiveEntry>)>(&data) {
+        if let Ok(value_deserialized) = <serde_wincode::SerdeCompat<(IndexHeader, Vec<ArchiveEntry>)> as wincode::Deserialize>::deserialize(&data) {
+            let (header, entries_data) = value_deserialized;
             if header.archive_size == archive_size && header.archive_mtime_secs == archive_mtime {
                 return Ok(Some(entries_data));
             }
@@ -93,7 +94,7 @@ impl IndexCache {
             archive_mtime_secs: archive_mtime,
         };
 
-        let data = bincode::serialize(&(header, entries))
+        let data = <serde_wincode::SerdeCompat<(IndexHeader, Vec<ArchiveEntry>)> as wincode::Serialize>::serialize(&(header, entries.to_vec()))
             .map_err(|e| Error::Unsupported(format!("Serialization failed: {}", e)))?;
 
         let mut file = File::create(&cache_path).map_err(|e| Error::Io(e))?;

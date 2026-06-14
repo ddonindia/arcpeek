@@ -20,7 +20,6 @@ thiserror = "2.0"
 tracing = "0.1"
 lru = "0.18"
 serde = { version = "1.0", features = ["derive"] }
-bincode = "1.3"
 zip = "8.6.0"
 sevenz-rust = "0.6.1"
 unrar = "0.5.8"
@@ -34,6 +33,8 @@ gpt_disk_types = "0.16.1"
 dirs = "6.0.0"
 tracing-appender = "0.2.5"
 crossbeam = "0.8.4"
+serde-wincode = "0.1.0"
+wincode = "0.4.9"
 
 [dev-dependencies]
 tempfile = "3.27"

@@ -296,15 +296,18 @@ impl InodeTable {
     /// Function `save_to_disk`.
     pub fn save_to_disk(&self, path: &std::path::Path) -> crate::error::Result<()> {
         let mut file = std::fs::File::create(path).map_err(crate::error::Error::Io)?;
-        bincode::serialize_into(&mut file, self)
+        let data = <serde_wincode::SerdeCompat<Self> as wincode::Serialize>::serialize(self)
             .map_err(|e| crate::error::Error::Io(std::io::Error::other(e)))?;
+        std::io::Write::write_all(&mut file, &data).map_err(crate::error::Error::Io)?;
         Ok(())
     }
 
     /// Function `load_from_disk`.
     pub fn load_from_disk(path: &std::path::Path) -> crate::error::Result<Self> {
         let mut file = std::fs::File::open(path).map_err(crate::error::Error::Io)?;
-        let table: Self = bincode::deserialize_from(&mut file)
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut data).map_err(crate::error::Error::Io)?;
+        let table = <serde_wincode::SerdeCompat<Self> as wincode::Deserialize>::deserialize(&data)
             .map_err(|e| crate::error::Error::Io(std::io::Error::other(e)))?;
         Ok(table)
     }
