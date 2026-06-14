@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "arcpeek-core",
+    "arcpeek-cli"
+]
+resolver = "2"

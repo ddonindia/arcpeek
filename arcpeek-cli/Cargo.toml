@@ -1,0 +1,23 @@
+[package]
+name = "arcpeek-cli"
+version = "0.1.0"
+edition = "2021"
+description = "FUSE-based Archive Filesystem for Linux"
+authors = ["Arcpeek Developers"]
+repository = "https://github.com/ddonindia/arcpeek"
+license = "MIT"
+readme = "../README.md"
+keywords = ["fuse", "archive", "filesystem", "tar", "zip"]
+categories = ["filesystem", "command-line-utilities"]
+
+[dependencies]
+arcpeek = { version = "0.1.0", path = "../arcpeek-core" }
+clap = { version = "4.6", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+anyhow = "1.0"
+ctrlc = "3.5"
+daemonize = "0.5"
+sysinfo = "0.39"
+tracing-appender = "0.2.5"
+dirs = "6.0.0"

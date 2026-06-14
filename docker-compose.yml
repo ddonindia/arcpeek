@@ -1,0 +1,212 @@
+# =============================================================================
+# arcpeek – docker-compose.yml
+# =============================================================================
+#
+# BUILD COMMANDS
+# ─────────────
+#   docker-compose build                 # build the alpine image
+#   docker-compose build --no-cache      # force full rebuild
+#
+# MOUNT VARIABLES
+# ───────────────
+#   ARCPEEK_ARCHIVES_DIR   Host directory that contains archive files.
+#                          Bind-mounted read-only to /archives/ in the container.
+#                          Default: ./archives
+#
+#   ARCPEEK_ARCHIVE        Filename only — looked up inside ARCPEEK_ARCHIVES_DIR.
+#                          ⚠ Never pass a full path; it will be prefixed with
+#                          /archives/ and fail.
+#
+#   ARCPEEK_MOUNT_BASE     Host base directory where all mounts appear.
+#                          The mountpoint sub-directory is auto-derived from the
+#                          archive filename (extensions stripped automatically).
+#                          Must be on a shared propagation mount (e.g. /mnt).
+#                          Default: /mnt
+#
+# EXAMPLES
+# ────────
+#   # Mount a tar — appears at /mnt/From.S04E08.1080p.WEB.h264-ETHEL
+#   ARCPEEK_ARCHIVES_DIR=/media/mmc/xdcc \
+#   ARCPEEK_ARCHIVE=From.S04E08.1080p.WEB.h264-ETHEL.tar \
+#     docker-compose run --rm mount-archive
+#
+#   # Mount a zip — appears at /mnt/1899.S01.1080p.WEB-DL.x264
+#   ARCPEEK_ARCHIVES_DIR=/media/mmc/xdcc \
+#   ARCPEEK_ARCHIVE=1899.S01.1080p.WEB-DL.x264.zip \
+#     docker-compose run --rm mount-archive
+#
+#   # Unmount (same ARCPEEK_ARCHIVE value, derives the path automatically)
+#   ARCPEEK_ARCHIVE=From.S04E08.1080p.WEB.h264-ETHEL.tar \
+#     docker-compose run --rm unmount-archive
+#
+#   # Inspect without mounting
+#   ARCPEEK_ARCHIVES_DIR=/media/mmc/xdcc \
+#   ARCPEEK_ARCHIVE=something.7z \
+#     docker-compose run --rm info-archive
+#
+# FUSE REQUIREMENTS
+# ─────────────────
+# The container needs /dev/fuse, SYS_ADMIN cap, privileged mode, and the
+# ARCPEEK_MOUNT_BASE host path must be on a shared mount propagation group.
+# The host's /mnt is marked shared by systemd at boot — use that as the base.
+
+services:
+
+  # ── Mount an archive ────────────────────────────────────────────────────────
+  # The mountpoint is auto-derived: strip .tar.gz / .zip / .rar / etc. from
+  # ARCPEEK_ARCHIVE and create $ARCPEEK_MOUNT_BASE/<derived-name>.
+  # Multiple archives can be mounted simultaneously (no fixed container_name).
+  mount-archive:
+    build:
+      context: .
+      dockerfile: Dockerfile.alpine
+      target: runtime
+    image: arcpeek:latest
+    # $$VAR in YAML → $VAR after docker-compose interpolation → shell evaluates
+    # from the container environment. This passes the whole script as a single
+    # string to /bin/sh -c, which is required for && and $() to work correctly.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        n=$$(basename "$$ARCPEEK_ARCHIVE" | sed -E
+        's/\.(tar\.(gz|bz2|xz|zst)|tar|zip|7z|rar|iso)$$//');
+        mkdir -p "$$ARCPEEK_MOUNT_BASE/$$n" &&
+        exec /usr/local/bin/arcpeek mount
+        "/archives/$$ARCPEEK_ARCHIVE"
+        "$$ARCPEEK_MOUNT_BASE/$$n"
+        --foreground --allow-other
+    environment:
+      - ARCPEEK_ARCHIVE=${ARCPEEK_ARCHIVE:-archive.tar.gz}
+      - ARCPEEK_MOUNT_BASE=${ARCPEEK_MOUNT_BASE:-/mnt}
+    volumes:
+      - type: bind
+        source: ${ARCPEEK_ARCHIVES_DIR:-./archives}
+        target: /archives
+        read_only: true
+      # ARCPEEK_MOUNT_BASE on the host must be on a shared propagation mount
+      # so the FUSE mount inside the container propagates back to the host.
+      # The host /mnt qualifies; an arbitrary subdirectory of ~ does not.
+      - type: bind
+        source: ${ARCPEEK_MOUNT_BASE:-/mnt}
+        target: ${ARCPEEK_MOUNT_BASE:-/mnt}
+        bind:
+          propagation: rshared
+      - arcpeek-cache:/cache
+    devices:
+      - /dev/fuse:/dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    privileged: true
+    restart: "no"
+
+  # ── Unmount a previously mounted archive ────────────────────────────────────
+  # Pass the same ARCPEEK_ARCHIVE value used to mount — the name is derived
+  # identically so the correct mountpoint is unmounted.
+  unmount-archive:
+    image: arcpeek:latest
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        n=$$(basename "$$ARCPEEK_ARCHIVE" | sed -E
+        's/\.(tar\.(gz|bz2|xz|zst)|tar|zip|7z|rar|iso)$$//');
+        exec /usr/local/bin/arcpeek unmount "$$ARCPEEK_MOUNT_BASE/$$n"
+    environment:
+      - ARCPEEK_ARCHIVE=${ARCPEEK_ARCHIVE:-archive.tar.gz}
+      - ARCPEEK_MOUNT_BASE=${ARCPEEK_MOUNT_BASE:-/mnt}
+    volumes:
+      - type: bind
+        source: ${ARCPEEK_MOUNT_BASE:-/mnt}
+        target: ${ARCPEEK_MOUNT_BASE:-/mnt}
+        bind:
+          propagation: rshared
+    devices:
+      - /dev/fuse:/dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    privileged: true
+    restart: "no"
+
+  # ── Inspect an archive (no mount) ───────────────────────────────────────────
+  info-archive:
+    image: arcpeek:latest
+    command: info /archives/${ARCPEEK_ARCHIVE:-archive.tar.gz}
+    environment:
+      - ARCPEEK_ARCHIVE=${ARCPEEK_ARCHIVE:-archive.tar.gz}
+    volumes:
+      - type: bind
+        source: ${ARCPEEK_ARCHIVES_DIR:-./archives}
+        target: /archives
+        read_only: true
+    restart: "no"
+
+  # ── Validate archive integrity ───────────────────────────────────────────────
+  check-archive:
+    image: arcpeek:latest
+    command: check /archives/${ARCPEEK_ARCHIVE:-archive.tar.gz}
+    environment:
+      - ARCPEEK_ARCHIVE=${ARCPEEK_ARCHIVE:-archive.tar.gz}
+    volumes:
+      - type: bind
+        source: ${ARCPEEK_ARCHIVES_DIR:-./archives}
+        target: /archives
+        read_only: true
+    restart: "no"
+
+  # ── Interactive shell (debug / development) ──────────────────────────────────
+  shell:
+    image: arcpeek:latest
+    entrypoint: ["/bin/sh"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - type: bind
+        source: ${ARCPEEK_ARCHIVES_DIR:-./archives}
+        target: /archives
+      - type: bind
+        source: ${ARCPEEK_MOUNT_BASE:-/mnt}
+        target: ${ARCPEEK_MOUNT_BASE:-/mnt}
+        bind:
+          propagation: rshared
+      - arcpeek-cache:/cache
+    devices:
+      - /dev/fuse:/dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    privileged: true
+    restart: "no"
+
+  # ── Build only (useful in CI) ────────────────────────────────────────────────
+  build:
+    build:
+      context: .
+      dockerfile: Dockerfile.alpine
+      target: builder
+    image: arcpeek-builder:latest
+    entrypoint: ["cargo"]
+    command: ["test"]
+    volumes:
+      - type: bind
+        source: .
+        target: /build
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-target:/build/target
+    restart: "no"
+
+# =============================================================================
+# Named volumes
+# =============================================================================
+volumes:
+  arcpeek-cache:
+    driver: local
+  cargo-registry:
+    driver: local
+  cargo-target:
+    driver: local

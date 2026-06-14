@@ -1,0 +1,101 @@
+# =============================================================================
+# Stage 1 – Builder  (Alpine + musl)
+# =============================================================================
+FROM rust:1.96-alpine3.21 AS builder
+
+# ── System build dependencies ─────────────────────────────────────────────────
+# Verified against what the crate graph needs on musl/Alpine:
+#
+#   build-base   → gcc, g++, make, binutils — unrar_sys compiles ~45 vendored
+#                  C++14 source files via the `cc` crate. No external RAR lib.
+#
+#   pkgconf      → pkg-config replacement used by lzma-sys and fuser-sys
+#                  to locate native libraries.
+#
+#   xz-dev       → liblzma headers + .so — xz2 crate dynamically links
+#                  liblzma (liblzma.so.5 / Alpine: liblzma.so.5).
+#
+#   fuse3-dev    → FUSE3 headers + libfuse3 — fuser crate generates bindings.
+#
+# bzip2, zstd, sha1, blake2, CRC, and all other C deps are vendored inside
+# their crates and compiled statically — no additional packages required.
+RUN apk add --no-cache \
+        build-base \
+        pkgconf \
+        xz-dev \
+        fuse3-dev
+
+WORKDIR /build
+
+# ── Dependency caching trick ──────────────────────────────────────────────────
+# Copy manifests only first.  Build stub crates so the full dependency graph
+# is compiled in its own Docker layer.  Changing application source code will
+# then only rerun the final `cargo build`, not re-download/recompile all deps.
+COPY Cargo.toml Cargo.lock ./
+COPY arcpeek-core/Cargo.toml arcpeek-core/
+COPY arcpeek-cli/Cargo.toml  arcpeek-cli/
+
+RUN mkdir -p arcpeek-core/src arcpeek-cli/src \
+    && echo "pub fn placeholder() {}" > arcpeek-core/src/lib.rs \
+    && echo "fn main() {}"           > arcpeek-cli/src/main.rs \
+    && cargo build --release 2>&1 | tail -5 || true \
+    && rm -f arcpeek-core/src/lib.rs arcpeek-cli/src/main.rs
+
+# ── Real source ───────────────────────────────────────────────────────────────
+COPY arcpeek-core arcpeek-core/
+COPY arcpeek-cli  arcpeek-cli/
+
+# Force Cargo to recognise the changed sources (timestamps may be stale)
+RUN find arcpeek-core/src arcpeek-cli/src -name "*.rs" -exec touch {} +
+
+# ── musl dynamic-linking fix ──────────────────────────────────────────────────
+# Alpine's Rust target (aarch64-unknown-linux-musl) links everything statically
+# by default. libfuse3 has no static archive (FUSE cannot be statically linked)
+# and liblzma-sys also expects a dynamic liblzma.so on this platform.
+# Disabling crt-static reverts to the same dynamic-linking behaviour as the
+# glibc/Debian build, while still using musl as the C runtime.
+ENV RUSTFLAGS="-C target-feature=-crt-static"
+
+RUN cargo build --release
+
+
+# =============================================================================
+# Stage 2 – Runtime  (Alpine minimal)
+# =============================================================================
+FROM alpine:3.21 AS runtime
+
+LABEL org.opencontainers.image.title="arcpeek" \
+      org.opencontainers.image.description="FUSE-based archive filesystem (Alpine)" \
+      org.opencontainers.image.source="https://github.com/youruser/arcpeek"
+
+# ── Runtime libraries ─────────────────────────────────────────────────────────
+# Alpine package → what it provides
+#
+#   fuse3        → fusermount3 binary + libfuse3.so
+#   xz-libs      → liblzma.so  (xz2 crate dynamic dep)
+#   libstdc++    → libstdc++.so (C++ runtime for compiled unrar_sys objects)
+#   libgcc       → libgcc_s.so
+#   ca-certificates → root CA bundle
+#
+# No libunrar package — unrar_sys statically compiles its own vendored C++ code.
+RUN apk add --no-cache \
+        fuse3 \
+        xz-libs \
+        libstdc++ \
+        libgcc \
+        ca-certificates \
+    && echo "user_allow_other" >> /etc/fuse.conf
+
+# ── Binary ────────────────────────────────────────────────────────────────────
+COPY --from=builder /build/target/release/arcpeek-cli /usr/local/bin/arcpeek
+
+# ── Working directories ───────────────────────────────────────────────────────
+# /archives  → bind-mount archive files here (read-only)
+# /mnt       → FUSE mountpoints created here at runtime
+# /cache     → persistent inode/block cache (survives restarts via named volume)
+RUN mkdir -p /archives /mnt /cache
+
+VOLUME ["/archives", "/mnt", "/cache"]
+
+ENTRYPOINT ["/usr/local/bin/arcpeek"]
+CMD ["--help"]

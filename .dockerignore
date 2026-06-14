@@ -1,0 +1,32 @@
+# Build artifacts
+target/
+
+# Test mount directories
+mnt/
+mnt_test/
+test_dir/
+*.tar.gz
+*.tar
+*.zip
+*.7z
+*.rar
+*.iso
+
+# Docker artifacts
+.dockerignore
+
+# Git
+.git/
+.gitignore
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*~
+
+# CI
+.github/
+
+# Misc
+README.md
