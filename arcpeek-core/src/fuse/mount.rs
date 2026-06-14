@@ -85,21 +85,24 @@ pub fn mount(archive_path: &Path, mountpoint: &Path, config: Config) -> Result<M
         cache_path.clone(),
     );
 
-    let mut options = vec![
+    let options = vec![
         MountOption::FSName("arcpeek".to_string()),
         MountOption::NoSuid,
         MountOption::NoDev,
     ];
 
+    let mut fuse_config = fuser::Config::default();
+    fuse_config.mount_options = options;
+
     if config.fuse.allow_other {
-        options.push(MountOption::AllowOther);
-    }
-    if config.fuse.allow_root {
-        options.push(MountOption::AllowRoot);
+        fuse_config.acl = fuser::SessionACL::All;
+    } else if config.fuse.allow_root {
+        fuse_config.acl = fuser::SessionACL::RootAndOwner;
     }
 
     tracing::info!("Spawning FUSE session...");
-    let session = fuser::spawn_mount2(fs, mountpoint, &options).map_err(crate::error::Error::Io)?;
+    let session =
+        fuser::spawn_mount2(fs, mountpoint, &fuse_config).map_err(crate::error::Error::Io)?;
 
     tracing::info!("Mounted successfully");
 

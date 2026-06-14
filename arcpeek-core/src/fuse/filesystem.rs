@@ -55,58 +55,64 @@ impl ArcPeekFs {
 
 impl Filesystem for ArcPeekFs {
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
-    fn lookup(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEntry) {
+    fn lookup(&self, _req: &Request, parent: fuser::INodeNo, name: &OsStr, reply: ReplyEntry) {
         if let Some(ino) = self
             .inode_table
-            .lookup_child(parent, &name.to_string_lossy())
+            .lookup_child(parent.into(), &name.to_string_lossy())
         {
-            if let Some(attr) = self.attr_cache.get(ino) {
-                reply.entry(&TTL, &attr, 0);
+            if let Some(attr) = self.attr_cache.get(ino.into()) {
+                reply.entry(&TTL, &attr, fuser::Generation(0));
                 return;
             }
-            if let Some(data) = self.inode_table.get(ino) {
-                self.attr_cache.insert(ino, data.attr);
-                reply.entry(&TTL, &data.attr, 0);
+            if let Some(data) = self.inode_table.get(ino.into()) {
+                self.attr_cache.insert(ino.into(), data.attr);
+                reply.entry(&TTL, &data.attr, fuser::Generation(0));
                 return;
             }
         }
-        reply.error(libc::ENOENT);
+        reply.error(fuser::Errno::ENOENT);
     }
 
-    fn forget(&mut self, _req: &Request, ino: u64, nlookup: u64) {
-        self.inode_table.forget(ino, nlookup);
+    fn forget(&self, _req: &Request, ino: fuser::INodeNo, nlookup: u64) {
+        self.inode_table.forget(ino.into(), nlookup);
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
-    fn getattr(&mut self, _req: &Request, ino: u64, reply: ReplyAttr) {
-        if let Some(attr) = self.attr_cache.get(ino) {
+    fn getattr(
+        &self,
+        _req: &Request,
+        ino: fuser::INodeNo,
+        _fh: Option<fuser::FileHandle>,
+        reply: ReplyAttr,
+    ) {
+        if let Some(attr) = self.attr_cache.get(ino.into()) {
             reply.attr(&TTL, &attr);
             return;
         }
-        if let Some(data) = self.inode_table.get(ino) {
-            self.attr_cache.insert(ino, data.attr);
+        if let Some(data) = self.inode_table.get(ino.into()) {
+            self.attr_cache.insert(ino.into(), data.attr);
             reply.attr(&TTL, &data.attr);
         } else {
-            reply.error(libc::ENOENT);
+            reply.error(fuser::Errno::ENOENT);
         }
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn readdir(
-        &mut self,
+        &self,
         _req: &Request,
-        ino: u64,
-        _fh: u64,
-        offset: i64,
+        ino: fuser::INodeNo,
+        _fh: fuser::FileHandle,
+        offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        match self.inode_table.read_dir(ino) {
+        match self.inode_table.read_dir(ino.into()) {
             Ok(entries) => {
                 for (i, (child_ino, name, kind)) in
                     entries.into_iter().enumerate().skip(offset as usize)
                 {
                     // offset is 1-indexed for the next entry
-                    if reply.add(child_ino, (i + 1) as i64, kind, name) {
+                    if reply.add(fuser::INodeNo(child_ino), (i + 1) as u64, kind, name) {
                         break;
                     }
                 }
@@ -117,16 +123,16 @@ impl Filesystem for ArcPeekFs {
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
-    fn open(&mut self, _req: &Request, ino: u64, flags: i32, reply: ReplyOpen) {
-        if flags & libc::O_WRONLY != 0 || flags & libc::O_RDWR != 0 {
-            if let Some(mut data) = self.inode_table.entries.get_mut(&ino) {
+    fn open(&self, _req: &Request, ino: fuser::INodeNo, flags: fuser::OpenFlags, reply: ReplyOpen) {
+        if flags.0 & libc::O_WRONLY != 0 || flags.0 & libc::O_RDWR != 0 {
+            if let Some(mut data) = self.inode_table.entries.get_mut(&ino.into()) {
                 if let InodeKind::RegularFile { content_ref, size } = &data.kind {
                     let size = *size;
                     let content_ref = content_ref.clone();
                     match self.overlay.copy_up(
                         self.archive_reader.as_ref(),
                         &content_ref,
-                        ino,
+                        ino.into(),
                         size,
                     ) {
                         Ok(host_path) => {
@@ -138,7 +144,7 @@ impl Filesystem for ArcPeekFs {
                         }
                         Err(e) => {
                             tracing::error!("Failed to copy up ino {}: {}", ino, e);
-                            reply.error(libc::EIO);
+                            reply.error(fuser::Errno::EIO);
                             return;
                         }
                     }
@@ -147,28 +153,28 @@ impl Filesystem for ArcPeekFs {
         }
 
         let fh = self.next_fh.fetch_add(1, Ordering::SeqCst);
-        self.open_files.insert(fh, ino);
-        reply.opened(fh, 0);
+        self.open_files.insert(fh, ino.into());
+        reply.opened(fuser::FileHandle(fh), fuser::FopenFlags::empty());
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn read(
-        &mut self,
+        &self,
         _req: &Request,
-        ino: u64,
-        fh: u64,
-        offset: i64,
+        ino: fuser::INodeNo,
+        fh: fuser::FileHandle,
+        offset: u64,
         size: u32,
-        _flags: i32,
-        _lock_owner: Option<u64>,
+        _flags: fuser::OpenFlags,
+        _lock_owner: Option<fuser::LockOwner>,
         reply: ReplyData,
     ) {
-        if !self.open_files.contains_key(&fh) {
-            reply.error(libc::EBADF);
+        if !self.open_files.contains_key(&fh.into()) {
+            reply.error(fuser::Errno::EBADF);
             return;
         }
 
-        if let Some(data) = self.inode_table.get(ino) {
+        if let Some(data) = self.inode_table.get(ino.into()) {
             tracing::trace!(
                 "read: ino={}, fh={}, offset={}, size={}, kind={:?}",
                 ino,
@@ -183,7 +189,7 @@ impl Filesystem for ArcPeekFs {
             } = &data.kind
             {
                 if offset < 0 {
-                    reply.error(libc::EINVAL);
+                    reply.error(fuser::Errno::EINVAL);
                     return;
                 }
                 let offset = offset as u64;
@@ -205,7 +211,7 @@ impl Filesystem for ArcPeekFs {
                     let block_start = block_idx * block_size;
 
                     let key = crate::cache::BlockKey {
-                        ino,
+                        ino: ino.into(),
                         block_index: block_idx,
                     };
                     let content_ref_clone = content_ref.clone();
@@ -220,7 +226,7 @@ impl Filesystem for ArcPeekFs {
                         Ok(data) => data,
                         Err(e) => {
                             tracing::error!("Read error on ino {}: {}", ino, e);
-                            reply.error(libc::EIO);
+                            reply.error(fuser::Errno::EIO);
                             return;
                         }
                     };
@@ -242,7 +248,7 @@ impl Filesystem for ArcPeekFs {
             } = &data.kind
             {
                 if offset < 0 {
-                    reply.error(libc::EINVAL);
+                    reply.error(fuser::Errno::EINVAL);
                     return;
                 }
                 let offset = offset as u64;
@@ -251,7 +257,7 @@ impl Filesystem for ArcPeekFs {
                     return;
                 }
                 let read_size = std::cmp::min(size as u64, *file_size - offset);
-                match self.overlay.read(ino, offset, read_size as u32) {
+                match self.overlay.read(ino.into(), offset, read_size as u32) {
                     Ok(buf) => {
                         tracing::trace!(
                             "Overlay file read {} bytes: {:?}",
@@ -262,43 +268,43 @@ impl Filesystem for ArcPeekFs {
                     }
                     Err(e) => {
                         tracing::error!("Failed to read overlay file ino {}: {}", ino, e);
-                        reply.error(libc::EIO);
+                        reply.error(fuser::Errno::EIO);
                     }
                 }
             } else {
-                reply.error(libc::EINVAL);
+                reply.error(fuser::Errno::EINVAL);
             }
         } else {
-            reply.error(libc::ENOENT);
+            reply.error(fuser::Errno::ENOENT);
         }
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn release(
-        &mut self,
+        &self,
         _req: &Request,
-        _ino: u64,
-        fh: u64,
-        _flags: i32,
-        _lock_owner: Option<u64>,
+        _ino: fuser::INodeNo,
+        fh: fuser::FileHandle,
+        _flags: fuser::OpenFlags,
+        _lock_owner: Option<fuser::LockOwner>,
         _flush: bool,
         reply: ReplyEmpty,
     ) {
-        self.open_files.remove(&fh);
+        self.open_files.remove(&fh.into());
         reply.ok();
     }
 
     #[tracing::instrument(skip(self, _req, reply, data), level = "trace")]
     fn write(
-        &mut self,
+        &self,
         _req: &Request,
-        ino: u64,
-        fh: u64,
-        offset: i64,
+        ino: fuser::INodeNo,
+        fh: fuser::FileHandle,
+        offset: u64,
         data: &[u8],
-        _write_flags: u32,
-        _flags: i32,
-        _lock_owner: Option<u64>,
+        _write_flags: fuser::WriteFlags,
+        _flags: fuser::OpenFlags,
+        _lock_owner: Option<fuser::LockOwner>,
         reply: ReplyWrite,
     ) {
         tracing::trace!(
@@ -308,42 +314,42 @@ impl Filesystem for ArcPeekFs {
             offset,
             data.len()
         );
-        if !self.open_files.contains_key(&fh) {
-            reply.error(libc::EBADF);
+        if !self.open_files.contains_key(&fh.into()) {
+            reply.error(fuser::Errno::EBADF);
             return;
         }
 
         if offset < 0 {
-            reply.error(libc::EINVAL);
+            reply.error(fuser::Errno::EINVAL);
             return;
         }
 
-        match self.overlay.write(ino, offset as u64, data) {
+        match self.overlay.write(ino.into(), offset as u64, data) {
             Ok(written) => {
                 // Update file size in InodeTable if needed
-                if let Some(mut inode) = self.inode_table.entries.get_mut(&ino) {
+                if let Some(mut inode) = self.inode_table.entries.get_mut(&ino.into()) {
                     let new_size = std::cmp::max(inode.attr.size, offset as u64 + written as u64);
                     inode.attr.size = new_size;
                     inode.attr.mtime = std::time::SystemTime::now();
                     if let InodeKind::OverlayFile { size, .. } = &mut inode.kind {
                         *size = new_size;
                     }
-                    self.attr_cache.insert(ino, inode.attr);
+                    self.attr_cache.insert(ino.into(), inode.attr);
                 }
                 reply.written(written as u32);
             }
             Err(e) => {
                 tracing::error!("Failed to write to overlay ino {}: {}", ino, e);
-                reply.error(libc::EIO);
+                reply.error(fuser::Errno::EIO);
             }
         }
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn create(
-        &mut self,
+        &self,
         _req: &Request,
-        parent: u64,
+        parent: fuser::INodeNo,
         name: &OsStr,
         mode: u32,
         umask: u32,
@@ -376,13 +382,13 @@ impl Filesystem for ArcPeekFs {
         let host_path = self.overlay.get_host_path(ino);
         if let Err(e) = std::fs::File::create(&host_path) {
             tracing::error!("Failed to create host file {:?}: {}", host_path, e);
-            reply.error(libc::EIO);
+            reply.error(fuser::Errno::EIO);
             return;
         }
 
         self.inode_table.insert(crate::vfs::inode::InodeData {
             ino,
-            parent,
+            parent: parent.into(),
             name: name_str,
             attr,
             kind: InodeKind::OverlayFile {
@@ -393,52 +399,60 @@ impl Filesystem for ArcPeekFs {
         });
 
         // Add to parent's children
-        if let Some(mut parent_data) = self.inode_table.entries.get_mut(&parent) {
+        if let Some(mut parent_data) = self.inode_table.entries.get_mut(&parent.into()) {
             if let InodeKind::Directory { children } = &mut parent_data.kind {
                 children.push(ino);
             }
         }
 
         let fh = self.next_fh.fetch_add(1, Ordering::SeqCst);
-        self.open_files.insert(fh, ino);
+        self.open_files.insert(fh, ino.into());
 
-        reply.created(&crate::fuse::filesystem::TTL, &attr, 0, fh, 0);
+        reply.created(
+            &crate::fuse::filesystem::TTL,
+            &attr,
+            fuser::Generation(0),
+            fuser::FileHandle(fh),
+            fuser::FopenFlags::empty(),
+        );
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
-    fn unlink(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEmpty) {
+    fn unlink(&self, _req: &Request, parent: fuser::INodeNo, name: &OsStr, reply: ReplyEmpty) {
         let name_str = name.to_string_lossy().to_string();
-        if let Some(ino) = self.inode_table.lookup_child(parent, &name_str) {
+        if let Some(ino) = self.inode_table.lookup_child(parent.into(), &name_str) {
             if let Err(e) = self.overlay.create_whiteout(ino) {
                 tracing::error!("Failed to create whiteout for {}: {}", ino, e);
-                reply.error(libc::EIO);
+                reply.error(fuser::Errno::EIO);
                 return;
             }
 
             // Update InodeTable
-            if let Some(mut data) = self.inode_table.entries.get_mut(&ino) {
+            if let Some(mut data) = self.inode_table.entries.get_mut(&ino.into()) {
                 data.kind = InodeKind::Whiteout;
             }
 
             // Remove from parent
-            if let Some(mut parent_data) = self.inode_table.entries.get_mut(&parent) {
+            if let Some(mut parent_data) = self.inode_table.entries.get_mut(&parent.into()) {
                 if let InodeKind::Directory { children } = &mut parent_data.kind {
                     children.retain(|&x| x != ino);
                 }
             }
 
-            self.inode_table.name_index.remove(&(parent, name_str));
+            self.inode_table
+                .name_index
+                .remove(&(parent.into(), name_str));
             reply.ok();
         } else {
-            reply.error(libc::ENOENT);
+            reply.error(fuser::Errno::ENOENT);
         }
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn mkdir(
-        &mut self,
+        &self,
         _req: &Request,
-        parent: u64,
+        parent: fuser::INodeNo,
         name: &OsStr,
         mode: u32,
         umask: u32,
@@ -472,7 +486,7 @@ impl Filesystem for ArcPeekFs {
 
         self.inode_table.insert(crate::vfs::inode::InodeData {
             ino,
-            parent,
+            parent: parent.into(),
             name: name_str,
             attr,
             kind: InodeKind::Directory {
@@ -481,57 +495,57 @@ impl Filesystem for ArcPeekFs {
             lookup_count: std::sync::atomic::AtomicU64::new(1),
         });
 
-        if let Some(mut parent_data) = self.inode_table.entries.get_mut(&parent) {
+        if let Some(mut parent_data) = self.inode_table.entries.get_mut(&parent.into()) {
             if let InodeKind::Directory { children } = &mut parent_data.kind {
                 children.push(ino);
             }
         }
 
-        reply.entry(&crate::fuse::filesystem::TTL, &attr, 0);
+        reply.entry(&crate::fuse::filesystem::TTL, &attr, fuser::Generation(0));
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
-    fn rmdir(&mut self, _req: &Request, parent: u64, name: &OsStr, reply: ReplyEmpty) {
+    fn rmdir(&self, _req: &Request, parent: fuser::INodeNo, name: &OsStr, reply: ReplyEmpty) {
         // Rmdir is same as unlink in our overlay model. Whiteout is created.
-        self.unlink(_req, parent, name, reply);
+        self.unlink(_req, parent.into(), name, reply);
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn rename(
-        &mut self,
+        &self,
         _req: &Request,
-        parent: u64,
+        parent: fuser::INodeNo,
         name: &OsStr,
-        newparent: u64,
+        newparent: fuser::INodeNo,
         newname: &OsStr,
-        flags: u32,
+        flags: fuser::RenameFlags,
         reply: ReplyEmpty,
     ) {
         let name_str = name.to_string_lossy().to_string();
         let newname_str = newname.to_string_lossy().to_string();
 
-        if let Some(ino) = self.inode_table.lookup_child(parent, &name_str) {
+        if let Some(ino) = self.inode_table.lookup_child(parent.into(), &name_str) {
             // Remove from old parent
-            if let Some(mut old_parent_data) = self.inode_table.entries.get_mut(&parent) {
+            if let Some(mut old_parent_data) = self.inode_table.entries.get_mut(&parent.into()) {
                 if let InodeKind::Directory { children } = &mut old_parent_data.kind {
                     children.retain(|&x| x != ino);
                 }
             }
             self.inode_table
                 .name_index
-                .remove(&(parent, name_str.clone()));
+                .remove(&(parent.into(), name_str.clone()));
 
             // Add whiteout in old parent
             let whiteout_ino = self.inode_table.alloc_ino();
             self.inode_table.insert(crate::vfs::inode::InodeData {
                 ino: whiteout_ino,
-                parent,
+                parent: parent.into(),
                 name: name_str.clone(),
                 attr: crate::vfs::inode::default_dir_attr(whiteout_ino),
                 kind: InodeKind::Whiteout,
                 lookup_count: std::sync::atomic::AtomicU64::new(0),
             });
-            if let Some(mut old_parent_data) = self.inode_table.entries.get_mut(&parent) {
+            if let Some(mut old_parent_data) = self.inode_table.entries.get_mut(&parent.into()) {
                 if let InodeKind::Directory { children } = &mut old_parent_data.kind {
                     children.push(whiteout_ino);
                 }
@@ -541,31 +555,31 @@ impl Filesystem for ArcPeekFs {
             }
 
             // Update inode and add to new parent
-            if let Some(mut data) = self.inode_table.entries.get_mut(&ino) {
-                data.parent = newparent;
+            if let Some(mut data) = self.inode_table.entries.get_mut(&ino.into()) {
+                data.parent = newparent.into();
                 data.name = newname_str.clone();
             }
 
-            if let Some(mut new_parent_data) = self.inode_table.entries.get_mut(&newparent) {
+            if let Some(mut new_parent_data) = self.inode_table.entries.get_mut(&newparent.into()) {
                 if let InodeKind::Directory { children } = &mut new_parent_data.kind {
                     children.push(ino);
                 }
             }
             self.inode_table
                 .name_index
-                .insert((newparent, newname_str.clone()), ino);
+                .insert((newparent.into(), newname_str.clone()), ino);
 
             reply.ok();
         } else {
-            reply.error(libc::ENOENT);
+            reply.error(fuser::Errno::ENOENT);
         }
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn setattr(
-        &mut self,
+        &self,
         _req: &Request,
-        ino: u64,
+        ino: fuser::INodeNo,
         mode: Option<u32>,
         uid: Option<u32>,
         gid: Option<u32>,
@@ -573,18 +587,18 @@ impl Filesystem for ArcPeekFs {
         atime: Option<fuser::TimeOrNow>,
         mtime: Option<fuser::TimeOrNow>,
         _ctime: Option<std::time::SystemTime>,
-        fh: Option<u64>,
+        fh: Option<fuser::FileHandle>,
         _crtime: Option<std::time::SystemTime>,
         _chgtime: Option<std::time::SystemTime>,
         _bkuptime: Option<std::time::SystemTime>,
-        flags: Option<u32>,
+        flags: Option<fuser::BsdFileFlags>,
         reply: ReplyAttr,
     ) {
         // Needs copy up!
         let mut needs_copy_up = false;
         let mut file_size = 0;
         let mut content_ref = None;
-        if let Some(data) = self.inode_table.entries.get(&ino) {
+        if let Some(data) = self.inode_table.entries.get(&ino.into()) {
             if let InodeKind::RegularFile {
                 content_ref: cr,
                 size: s,
@@ -600,9 +614,9 @@ impl Filesystem for ArcPeekFs {
             if let Some(cr) = content_ref {
                 if let Ok(host_path) =
                     self.overlay
-                        .copy_up(self.archive_reader.as_ref(), &cr, ino, file_size)
+                        .copy_up(self.archive_reader.as_ref(), &cr, ino.into(), file_size)
                 {
-                    if let Some(mut data) = self.inode_table.entries.get_mut(&ino) {
+                    if let Some(mut data) = self.inode_table.entries.get_mut(&ino.into()) {
                         data.kind = InodeKind::OverlayFile {
                             host_path: host_path.to_string_lossy().to_string(),
                             size: file_size,
@@ -612,7 +626,7 @@ impl Filesystem for ArcPeekFs {
             }
         }
 
-        if let Some(mut data) = self.inode_table.entries.get_mut(&ino) {
+        if let Some(mut data) = self.inode_table.entries.get_mut(&ino.into()) {
             if let Some(m) = mode {
                 data.attr.perm = m as u16;
             }
@@ -649,30 +663,37 @@ impl Filesystem for ArcPeekFs {
                 };
             }
 
-            self.attr_cache.insert(ino, data.attr);
+            self.attr_cache.insert(ino.into(), data.attr);
             reply.attr(&crate::fuse::filesystem::TTL, &data.attr);
         } else {
-            reply.error(libc::ENOENT);
+            reply.error(fuser::Errno::ENOENT);
         }
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn readdirplus(
-        &mut self,
+        &self,
         _req: &Request,
-        ino: u64,
-        _fh: u64,
-        offset: i64,
+        ino: fuser::INodeNo,
+        _fh: fuser::FileHandle,
+        offset: u64,
         mut reply: ReplyDirectoryPlus,
     ) {
-        match self.inode_table.read_dir(ino) {
+        match self.inode_table.read_dir(ino.into()) {
             Ok(entries) => {
                 for (i, (child_ino, name, _)) in
                     entries.into_iter().enumerate().skip(offset as usize)
                 {
                     if let Some(child_data) = self.inode_table.get(child_ino) {
                         let next_offset = (i + 1) as i64;
-                        if reply.add(child_ino, next_offset, &name, &TTL, &child_data.attr, 0) {
+                        if reply.add(
+                            fuser::INodeNo(child_ino),
+                            next_offset as u64,
+                            &name,
+                            &TTL,
+                            &child_data.attr,
+                            fuser::Generation(0),
+                        ) {
                             break;
                         }
                     }

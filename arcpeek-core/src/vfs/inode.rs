@@ -183,7 +183,7 @@ pub struct SerFileAttr {
 impl From<FileAttr> for SerFileAttr {
     fn from(attr: FileAttr) -> Self {
         Self {
-            ino: attr.ino,
+            ino: attr.ino.into(),
             size: attr.size,
             blocks: attr.blocks,
             atime: attr.atime,
@@ -205,7 +205,7 @@ impl From<FileAttr> for SerFileAttr {
 impl From<SerFileAttr> for FileAttr {
     fn from(val: SerFileAttr) -> Self {
         FileAttr {
-            ino: val.ino,
+            ino: fuser::INodeNo(val.ino),
             size: val.size,
             blocks: val.blocks,
             atime: val.atime,
@@ -420,7 +420,7 @@ impl FileAttrBuilder {
     /// Function `build`.
     pub fn build(self) -> FileAttr {
         FileAttr {
-            ino: self.ino,
+            ino: fuser::INodeNo(self.ino),
             size: self.size,
             blocks: self.blocks,
             atime: self.atime,
@@ -443,7 +443,7 @@ impl FileAttrBuilder {
 pub fn default_dir_attr(ino: Ino) -> FileAttr {
     let now = SystemTime::now();
     FileAttr {
-        ino,
+        ino: fuser::INodeNo(ino),
         size: 0,
         blocks: 0,
         atime: now,
