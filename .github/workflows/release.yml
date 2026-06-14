@@ -62,7 +62,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/${{ env.BINARY_NAME }}" "artifacts/${{ matrix.artifact }}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: artifacts/${{ matrix.artifact }}
