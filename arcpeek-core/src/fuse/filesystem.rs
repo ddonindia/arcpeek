@@ -60,12 +60,12 @@ impl Filesystem for ArcPeekFs {
             .inode_table
             .lookup_child(parent.into(), &name.to_string_lossy())
         {
-            if let Some(attr) = self.attr_cache.get(ino.into()) {
+            if let Some(attr) = self.attr_cache.get(ino) {
                 reply.entry(&TTL, &attr, fuser::Generation(0));
                 return;
             }
-            if let Some(data) = self.inode_table.get(ino.into()) {
-                self.attr_cache.insert(ino.into(), data.attr);
+            if let Some(data) = self.inode_table.get(ino) {
+                self.attr_cache.insert(ino, data.attr);
                 reply.entry(&TTL, &data.attr, fuser::Generation(0));
                 return;
             }
@@ -188,11 +188,6 @@ impl Filesystem for ArcPeekFs {
                 size: file_size,
             } = &data.kind
             {
-                if offset < 0 {
-                    reply.error(fuser::Errno::EINVAL);
-                    return;
-                }
-                let offset = offset as u64;
                 if offset >= *file_size {
                     reply.data(&[]);
                     return;
@@ -247,11 +242,6 @@ impl Filesystem for ArcPeekFs {
                 size: file_size, ..
             } = &data.kind
             {
-                if offset < 0 {
-                    reply.error(fuser::Errno::EINVAL);
-                    return;
-                }
-                let offset = offset as u64;
                 if offset >= *file_size {
                     reply.data(&[]);
                     return;
@@ -319,16 +309,11 @@ impl Filesystem for ArcPeekFs {
             return;
         }
 
-        if offset < 0 {
-            reply.error(fuser::Errno::EINVAL);
-            return;
-        }
-
-        match self.overlay.write(ino.into(), offset as u64, data) {
+        match self.overlay.write(ino.into(), offset, data) {
             Ok(written) => {
                 // Update file size in InodeTable if needed
                 if let Some(mut inode) = self.inode_table.entries.get_mut(&ino.into()) {
-                    let new_size = std::cmp::max(inode.attr.size, offset as u64 + written as u64);
+                    let new_size = std::cmp::max(inode.attr.size, offset + written as u64);
                     inode.attr.size = new_size;
                     inode.attr.mtime = std::time::SystemTime::now();
                     if let InodeKind::OverlayFile { size, .. } = &mut inode.kind {
@@ -406,7 +391,7 @@ impl Filesystem for ArcPeekFs {
         }
 
         let fh = self.next_fh.fetch_add(1, Ordering::SeqCst);
-        self.open_files.insert(fh, ino.into());
+        self.open_files.insert(fh, ino);
 
         reply.created(
             &crate::fuse::filesystem::TTL,
@@ -428,7 +413,7 @@ impl Filesystem for ArcPeekFs {
             }
 
             // Update InodeTable
-            if let Some(mut data) = self.inode_table.entries.get_mut(&ino.into()) {
+            if let Some(mut data) = self.inode_table.entries.get_mut(&ino) {
                 data.kind = InodeKind::Whiteout;
             }
 
@@ -507,7 +492,7 @@ impl Filesystem for ArcPeekFs {
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
     fn rmdir(&self, _req: &Request, parent: fuser::INodeNo, name: &OsStr, reply: ReplyEmpty) {
         // Rmdir is same as unlink in our overlay model. Whiteout is created.
-        self.unlink(_req, parent.into(), name, reply);
+        self.unlink(_req, parent, name, reply);
     }
 
     #[tracing::instrument(skip(self, _req, reply), level = "trace")]
@@ -555,7 +540,7 @@ impl Filesystem for ArcPeekFs {
             }
 
             // Update inode and add to new parent
-            if let Some(mut data) = self.inode_table.entries.get_mut(&ino.into()) {
+            if let Some(mut data) = self.inode_table.entries.get_mut(&ino) {
                 data.parent = newparent.into();
                 data.name = newname_str.clone();
             }
