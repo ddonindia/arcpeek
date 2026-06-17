@@ -129,31 +129,48 @@ fn spawn_extractor(
                 };
 
                 if idx == target {
-                    // Extract this entry to memory (unrar crate limitation — no chunk API)
-                    let (data, _next) = match header.read() {
-                        Ok(r) => r,
+                    // Extract this entry to a temporary file instead of memory to prevent RAM spikes
+                    let temp_dir = std::env::temp_dir();
+                    let temp_path =
+                        temp_dir.join(format!("arcpeek_rar_{}_{}", std::process::id(), target));
+
+                    let _next = match header.extract_to(&temp_path) {
+                        Ok(n) => n,
                         Err(e) => {
-                            let _ = chunk_tx.send(Err(format!("header.read: {:?}", e)));
+                            let _ = chunk_tx.send(Err(format!("header.extract_to: {:?}", e)));
                             return;
                         }
                     };
 
-                    // Send in 256 KB chunks so the worker can serve reads
-                    // without waiting for the entire file
-                    const CHUNK: usize = 256 * 1024;
-                    let mut pos = 0;
-                    while pos < data.len() {
-                        if kill_rx.try_recv().is_ok() {
+                    let mut file = match std::fs::File::open(&temp_path) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            let _ = chunk_tx.send(Err(format!("open temp file: {:?}", e)));
                             return;
                         }
-                        let end = (pos + CHUNK).min(data.len());
-                        let slice = data[pos..end].to_vec();
-                        pos = end;
-                        if chunk_tx.send(Ok(slice)).is_err() {
-                            return; // worker dropped its receiver, bail
+                    };
+
+                    const CHUNK: usize = 256 * 1024;
+                    let mut buf = [0u8; CHUNK];
+                    loop {
+                        if kill_rx.try_recv().is_ok() {
+                            break;
+                        }
+                        match std::io::Read::read(&mut file, &mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                if chunk_tx.send(Ok(buf[..n].to_vec())).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                let _ = chunk_tx.send(Err(format!("read temp file: {:?}", e)));
+                                break;
+                            }
                         }
                     }
-                    // Signal EOF by closing the sender (no more sends)
+
+                    let _ = std::fs::remove_file(temp_path);
                     return;
                 } else {
                     archive = match header.skip() {

@@ -74,9 +74,16 @@ impl CowOverlay {
             return Ok(host_path);
         }
 
-        let data = reader.read_content(content_ref, 0, size)?;
         let mut file = fs::File::create(&host_path)?;
-        file.write_all(&data)?;
+        let chunk_size = 1024 * 1024; // 1MB chunks
+        let mut offset = 0;
+
+        while offset < size {
+            let read_size = std::cmp::min(chunk_size, size - offset);
+            let data = reader.read_content(content_ref, offset, read_size)?;
+            file.write_all(&data)?;
+            offset += read_size;
+        }
 
         Ok(host_path)
     }
