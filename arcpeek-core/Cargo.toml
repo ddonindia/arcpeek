@@ -34,7 +34,7 @@ dirs = "6.0.0"
 tracing-appender = "0.2.5"
 crossbeam = "0.8.4"
 serde-wincode = "0.1.0"
-wincode = "0.4.9"
+wincode = "0.5.5"
 
 [dev-dependencies]
 tempfile = "3.27"
