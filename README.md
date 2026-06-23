@@ -210,17 +210,19 @@ If you just want to use `arcpeek` from the command line, we provide a binary: `a
 ### Subcommands
 
 ```
-arcpeek-cli mount   <ARCHIVE> <MOUNTPOINT> [OPTIONS]
-arcpeek-cli unmount <MOUNTPOINT>
+arcpeek-cli mount      <ARCHIVE> <MOUNTPOINT> [OPTIONS]
+arcpeek-cli unmount    <MOUNTPOINT>
+arcpeek-cli automountd [OPTIONS]
 arcpeek-cli list
-arcpeek-cli info    <ARCHIVE>
-arcpeek-cli check   <ARCHIVE>
+arcpeek-cli info       <ARCHIVE>
+arcpeek-cli check      <ARCHIVE>
 ```
 
 | Subcommand | What it does |
 |------------|-------------|
 | `mount` | Mounts the archive; daemonizes by default, or stays in foreground with `-f` |
 | `unmount` | Runs `fusermount -u <mountpoint>` |
+| `automountd` | Watches a directory and auto-mounts/unmounts archives (see below) |
 | `list` | Lists running `arcpeek` processes via `sysinfo` |
 | `info` | Prints format, entry count, and total uncompressed size |
 | `check` | Validates the archive by listing all entries; exits non-zero on error |
@@ -236,11 +238,84 @@ arcpeek-cli check   <ARCHIVE>
 
 In daemon mode, logs go to `~/.cache/arcpeek/logs/<hash>.log` and the PID is written to `~/.cache/arcpeek/pids/<hash>.pid`.
 
+---
+
+## Auto-mount Daemon (`automountd`)
+
+`arcpeek-cli automountd` watches a directory for archive files and mounts/unmounts them automatically using the arcpeek library directly — no subprocesses, no extra dependencies.
+
+```
+~/.archives/                      ← drop/symlink archives here
+    movie.tar.gz
+    photos.zip
+
+~/.cache/arcpeek/mounts/          ← FUSE mountpoints (auto-created and removed)
+    movie.tar.gz/
+    photos.zip/
+```
+
+1. **Drop** an archive into the watch dir → daemon detects it via inotify and mounts it
+2. **Browse** at `~/.cache/arcpeek/mounts/<name>/` — any tool works (`ls`, `cat`, `grep`, `ffmpeg`, …)
+3. **Walk away** → after the idle timeout the daemon unmounts and removes the mountpoint directory
+
+### `automountd` options
+
+| Flag | Env var | Default | Description |
+|------|---------|---------|-------------|
+| `--watch-dir` | `ARCPEEK_WATCH_DIR` | `~/.archives` | Directory to watch |
+| `--mount-base` | `ARCPEEK_MOUNT_BASE` | `~/.cache/arcpeek/mounts` | Where mountpoints are created |
+| `--idle-timeout` | `ARCPEEK_IDLE_TIMEOUT` | `30` | Seconds idle before unmount |
+| `--poll-interval` | `ARCPEEK_POLL_INTERVAL` | `5` | Poll interval alongside inotify |
+| `-f` / `--foreground` | — | — | Run in foreground instead of daemonizing |
+
+### Quick start
+
+```bash
+# Foreground (logs to terminal)
+arcpeek-cli automountd -f --watch-dir ~/.archives
+
+# Daemonize (logs to ~/.cache/arcpeek/logs/automountd.log)
+arcpeek-cli automountd --watch-dir ~/.archives
+
+# Custom watch dir via env var
+ARCPEEK_WATCH_DIR=/media/mmc/xdcc arcpeek-cli automountd -f
+```
+
+### Run via systemd (auto-start on login)
+
+```bash
+# Create the service file
+cat > ~/.config/systemd/user/arcpeek-automountd.service << 'EOF'
+[Unit]
+Description=arcpeek auto-mount daemon
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/arcpeek-cli automountd --foreground
+Restart=on-failure
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now arcpeek-automountd
+
+# Logs
+journalctl --user -u arcpeek-automountd -f
+```
+
+### Idle detection
+
+A mount is considered idle when no process has an open file descriptor inside the mountpoint (`/proc/<pid>/fd/`) and no shell has its cwd inside it (`/proc/<pid>/cwd`). Once idle for `--idle-timeout` seconds, the FUSE session is dropped and the mountpoint directory is removed.
+
 ### Dependencies
 
 **arcpeek-core**: `fuser`, `tar`, `flate2`, `bzip2`, `xz2`, `zstd`, `zip`, `sevenz-rust`, `unrar`, `iso9660-rs`, `gpt_disk_io`, `dashmap`, `lru`, `serde` + `bincode`, `tracing`, `crossbeam`, `dirs`
 
-**arcpeek-cli**: `clap` (derive), `daemonize`, `sysinfo`, `ctrlc`, `anyhow`, `tracing-subscriber`, `tracing-appender`
+**arcpeek-cli**: `clap` (derive + env), `daemonize`, `sysinfo`, `ctrlc`, `anyhow`, `tracing-subscriber`, `tracing-appender`, `notify`, `dirs`
 
 **Optional**: `compress-tools` (libarchive FFI) via `--features libarchive`
 

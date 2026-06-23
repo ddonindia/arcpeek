@@ -11,9 +11,30 @@ use fuser::MountOption;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Mountguard struct.
+/// RAII guard that keeps a FUSE archive mount alive.
+/// Dropping it unmounts the filesystem and removes the (now-empty) mountpoint directory.
 pub struct MountGuard {
     _session: fuser::BackgroundSession,
+    mountpoint: std::path::PathBuf,
+}
+
+impl Drop for MountGuard {
+    fn drop(&mut self) {
+        // Rust drops struct fields in declaration order, so `_session` (the
+        // fuser::BackgroundSession) is dropped before `mountpoint`. The session
+        // drop blocks until the FUSE kernel connection is torn down, guaranteeing
+        // the mountpoint directory is empty by the time we call remove_dir.
+        if let Err(e) = std::fs::remove_dir(&self.mountpoint) {
+            // Non-fatal: dir may have been removed manually or never existed.
+            tracing::warn!(
+                "MountGuard: could not remove mountpoint {:?}: {}",
+                self.mountpoint,
+                e
+            );
+        } else {
+            tracing::debug!("MountGuard: removed mountpoint {:?}", self.mountpoint);
+        }
+    }
 }
 
 /// Function `mount`.
@@ -106,7 +127,10 @@ pub fn mount(archive_path: &Path, mountpoint: &Path, config: Config) -> Result<M
 
     tracing::info!("Mounted successfully");
 
-    Ok(MountGuard { _session: session })
+    Ok(MountGuard {
+        _session: session,
+        mountpoint: mountpoint.to_path_buf(),
+    })
 }
 
 /// Function `get_cache_hash`.

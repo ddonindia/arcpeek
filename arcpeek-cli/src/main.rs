@@ -1,10 +1,13 @@
 #![warn(missing_docs)]
 //! arcpeek-cli main binary.
 
+mod automountd;
+
 use arcpeek::config::{Config, FuseConfig};
 use clap::{Parser, Subcommand};
 use daemonize::Daemonize;
 use std::path::PathBuf;
+use std::time::Duration;
 use sysinfo::System;
 
 #[derive(Parser, Debug)]
@@ -56,6 +59,36 @@ enum Commands {
     Check {
         /// Path to the archive file
         archive: PathBuf,
+    },
+    /// Watch a directory and auto-mount/unmount archives inside it.
+    ///
+    /// Archives placed in the watch directory are mounted automatically using
+    /// the arcpeek library directly (no subprocess). Mounts are torn down once
+    /// no process has open files or a shell cwd inside them.
+    ///
+    /// Example:
+    ///   arcpeek-cli automountd --watch-dir ~/.archives
+    ///   ls ~/.cache/arcpeek/mounts/
+    Automountd {
+        /// Directory to watch for archives [default: ~/.archives]
+        #[arg(long, env = "ARCPEEK_WATCH_DIR")]
+        watch_dir: Option<PathBuf>,
+
+        /// Base directory where mountpoints are created [default: ~/.cache/arcpeek/mounts]
+        #[arg(long, env = "ARCPEEK_MOUNT_BASE")]
+        mount_base: Option<PathBuf>,
+
+        /// Seconds of inactivity before a mount is automatically torn down [default: 30]
+        #[arg(long, env = "ARCPEEK_IDLE_TIMEOUT", default_value = "30")]
+        idle_timeout: u64,
+
+        /// Polling interval in seconds (used alongside inotify as a safety net) [default: 5]
+        #[arg(long, env = "ARCPEEK_POLL_INTERVAL", default_value = "5")]
+        poll_interval: u64,
+
+        /// Run in the foreground (default: daemonize)
+        #[arg(short, long)]
+        foreground: bool,
     },
 }
 
@@ -206,6 +239,72 @@ fn main() -> anyhow::Result<()> {
                 Err(e) => {
                     eprintln!("Archive is corrupted or invalid: {}", e);
                     std::process::exit(1);
+                }
+            }
+        }
+        Commands::Automountd {
+            watch_dir,
+            mount_base,
+            idle_timeout,
+            poll_interval,
+            foreground,
+        } => {
+            let cache_dir = dirs::cache_dir()
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join("arcpeek");
+
+            let watch_dir = watch_dir.unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("/tmp"))
+                    .join(".archives")
+            });
+            let mount_base = mount_base.unwrap_or_else(|| cache_dir.join("mounts"));
+
+            if foreground {
+                tracing_subscriber::fmt().with_max_level(log_level).init();
+                let daemon = automountd::AutomountDaemon::new(
+                    watch_dir,
+                    mount_base,
+                    Duration::from_secs(idle_timeout),
+                    Duration::from_secs(poll_interval),
+                );
+                daemon.run()?;
+            } else {
+                // Daemonize, then run
+                std::fs::create_dir_all(cache_dir.join("logs")).unwrap();
+                std::fs::create_dir_all(cache_dir.join("pids")).unwrap();
+
+                let log_appender =
+                    tracing_appender::rolling::never(cache_dir.join("logs"), "automountd.log");
+                let pid_file = cache_dir.join("pids").join("automountd.pid");
+
+                let stdout = std::fs::File::create("/dev/null").unwrap();
+                let stderr = std::fs::File::create("/dev/null").unwrap();
+
+                let daemonize = Daemonize::new()
+                    .working_directory("/")
+                    .stdout(stdout)
+                    .stderr(stderr)
+                    .pid_file(&pid_file);
+
+                match daemonize.start() {
+                    Ok(_) => {
+                        tracing_subscriber::fmt()
+                            .with_max_level(log_level)
+                            .with_writer(log_appender)
+                            .init();
+                        let daemon = automountd::AutomountDaemon::new(
+                            watch_dir,
+                            mount_base,
+                            Duration::from_secs(idle_timeout),
+                            Duration::from_secs(poll_interval),
+                        );
+                        daemon.run()?;
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to daemonize: {}", e);
+                        std::process::exit(1);
+                    }
                 }
             }
         }
