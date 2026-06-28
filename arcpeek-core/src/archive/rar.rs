@@ -139,6 +139,14 @@ fn spawn_extractor(
                     let temp_path =
                         cache_dir.join(format!("extract_{}_{}", std::process::id(), target));
 
+                    struct TempFileGuard(PathBuf);
+                    impl Drop for TempFileGuard {
+                        fn drop(&mut self) {
+                            let _ = std::fs::remove_file(&self.0);
+                        }
+                    }
+                    let _guard = TempFileGuard(temp_path.clone());
+
                     let _next = match header.extract_to(&temp_path) {
                         Ok(n) => n,
                         Err(e) => {
@@ -175,7 +183,6 @@ fn spawn_extractor(
                         }
                     }
 
-                    let _ = std::fs::remove_file(temp_path);
                     return;
                 } else {
                     archive = match header.skip() {
