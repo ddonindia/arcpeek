@@ -129,10 +129,15 @@ fn spawn_extractor(
                 };
 
                 if idx == target {
-                    // Extract this entry to a temporary file instead of memory to prevent RAM spikes
-                    let temp_dir = std::env::temp_dir();
+                    // Extract this entry to a persistent disk cache instead of /tmp (which is often tmpfs/RAM)
+                    // This prevents massive RAM spikes for large video files.
+                    let cache_dir = dirs::cache_dir()
+                        .unwrap_or_else(std::env::temp_dir)
+                        .join("arcpeek")
+                        .join("rar");
+                    let _ = std::fs::create_dir_all(&cache_dir);
                     let temp_path =
-                        temp_dir.join(format!("arcpeek_rar_{}_{}", std::process::id(), target));
+                        cache_dir.join(format!("extract_{}_{}", std::process::id(), target));
 
                     let _next = match header.extract_to(&temp_path) {
                         Ok(n) => n,

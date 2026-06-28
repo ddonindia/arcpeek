@@ -1,6 +1,6 @@
 [package]
 name = "arcpeek"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Core library for arcpeek, a FUSE-based Archive Filesystem for Linux"
 authors = ["Arcpeek Developers"]

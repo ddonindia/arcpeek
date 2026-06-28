@@ -1,7 +1,7 @@
 use crate::error::Error;
 use crate::vfs::inode::Ino;
 use lru::LruCache;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 #[derive(Hash, Eq, PartialEq, Clone, Debug)]
@@ -23,17 +23,16 @@ pub struct CacheStats {
 }
 
 /// LRU cache for decompressed file content blocks.
+///
+/// Capacity is expressed in bytes (`max_bytes`). The underlying LRU holds at
+/// most `max_bytes / block_size` entries. When the LRU is full `put` evicts
+/// the least-recently-used entry automatically — no manual byte accounting
+/// needed, which eliminates the previous racy `AtomicUsize` drift bug.
 pub struct BlockCache {
-    /// The underlying LRU map.
+    /// The underlying LRU map.  Capacity = max_bytes / block_size entries.
     cache: Mutex<LruCache<BlockKey, Arc<Vec<u8>>>>,
 
-    /// Maximum total cache size in bytes.
-    max_bytes: usize,
-
-    /// Current total cached bytes.
-    current_bytes: AtomicUsize,
-
-    /// Block size (default: 128 KiB).
+    /// Block size (default: 1 MiB).
     pub block_size: usize,
 
     stats: Mutex<CacheStats>,
@@ -42,68 +41,53 @@ pub struct BlockCache {
 impl BlockCache {
     /// Function `new`.
     pub fn new(max_bytes: usize, block_size: usize) -> Self {
+        // Capacity in number of blocks.  Fall back to 1 if the division rounds
+        // to zero so we always have a valid NonZeroUsize.
+        let capacity = if max_bytes == 0 || block_size == 0 {
+            1
+        } else {
+            (max_bytes / block_size).max(1)
+        };
+
         Self {
-            cache: Mutex::new(LruCache::unbounded()),
-            max_bytes,
-            current_bytes: AtomicUsize::new(0),
+            cache: Mutex::new(LruCache::new(
+                NonZeroUsize::new(capacity).expect("capacity > 0"),
+            )),
             block_size,
             stats: Mutex::new(CacheStats::default()),
         }
     }
 
     /// Retrieve a block from cache, or call `loader` to fetch it.
+    ///
+    /// The LRU enforces the entry cap directly — no manual eviction loop, no
+    /// AtomicUsize drift.
     pub fn get_or_load<F>(&self, key: BlockKey, loader: F) -> Result<Arc<Vec<u8>>, Error>
     where
         F: FnOnce() -> Result<Vec<u8>, Error>,
     {
-        // Early return if cache is disabled
-        if self.max_bytes == 0 {
-            let data = loader()?;
-            return Ok(Arc::new(data));
-        }
-
-        // Try to get from cache
+        // Try to get from cache.
         {
             let mut cache = self.cache.lock().unwrap();
             if let Some(data) = cache.get(&key) {
-                let mut stats = self.stats.lock().unwrap();
-                stats.hits += 1;
+                self.stats.lock().unwrap().hits += 1;
                 return Ok(data.clone());
             }
         }
 
-        // Cache miss
-        {
-            let mut stats = self.stats.lock().unwrap();
-            stats.misses += 1;
-        }
-
-        // Fetch data outside the lock
+        // Cache miss — load outside the lock.
+        self.stats.lock().unwrap().misses += 1;
         let data = loader()?;
-        let data_size = data.len();
         let arc_data = Arc::new(data);
 
-        // Store in cache
+        // Insert; the LRU automatically evicts the LRU entry when over capacity.
         {
             let mut cache = self.cache.lock().unwrap();
-
-            // Re-check in case another thread loaded it while we were unlocked
+            // Re-check: another thread may have loaded this while we were unlocked.
             if let Some(existing) = cache.get(&key) {
                 return Ok(existing.clone());
             }
-
             cache.put(key, arc_data.clone());
-            let prev_bytes = self.current_bytes.fetch_add(data_size, Ordering::SeqCst);
-            let mut total_bytes = prev_bytes + data_size;
-
-            // Evict if over limit
-            while total_bytes > self.max_bytes && !cache.is_empty() {
-                if let Some((_, evicted_data)) = cache.pop_lru() {
-                    let evict_size = evicted_data.len();
-                    total_bytes =
-                        self.current_bytes.fetch_sub(evict_size, Ordering::SeqCst) - evict_size;
-                }
-            }
         }
 
         Ok(arc_data)
@@ -112,20 +96,15 @@ impl BlockCache {
     /// Invalidate all blocks for a given inode (used by COW on copy-up).
     pub fn invalidate_inode(&self, ino: Ino) {
         let mut cache = self.cache.lock().unwrap();
-        // Since LruCache doesn't have a way to iterate and remove efficiently by partial key,
-        // we'll just scan and collect keys to remove. If the cache is huge, this is slow,
-        // but it only happens on COW copy-up which is rare.
-        let mut to_remove = Vec::new();
-        for (k, _) in cache.iter() {
-            if k.ino == ino {
-                to_remove.push(k.clone());
-            }
-        }
+        // LruCache doesn't support partial-key iteration, so collect then remove.
+        let to_remove: Vec<BlockKey> = cache
+            .iter()
+            .filter(|(k, _)| k.ino == ino)
+            .map(|(k, _)| k.clone())
+            .collect();
 
         for k in to_remove {
-            if let Some(data) = cache.pop(&k) {
-                self.current_bytes.fetch_sub(data.len(), Ordering::SeqCst);
-            }
+            cache.pop(&k);
         }
     }
 
