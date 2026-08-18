@@ -51,7 +51,6 @@ struct EntryCache {
     complete: Arc<AtomicBool>,
     /// If extraction failed, the error message.
     error: Arc<Mutex<Option<String>>>,
-
 }
 
 struct ReadRequest {
@@ -64,7 +63,7 @@ struct ReadRequest {
 /// Rarreader struct.
 pub struct RarReader {
     path: PathBuf,
-    entry_sizes: Vec<u64>, // index -> uncompressed size
+    entry_sizes: Vec<u64>,     // index -> uncompressed size
     _entry_names: Vec<String>, // index -> internal filename
     tx: std::sync::Mutex<mpsc::Sender<ReadRequest>>,
 }
@@ -159,7 +158,9 @@ fn worker(rx: mpsc::Receiver<ReadRequest>, path: PathBuf, _names: Vec<String>, s
                     // Cache hit!  Fully extracted from a previous run.
                     tracing::info!(
                         "RAR cache hit for entry {} ({} bytes): {:?}",
-                        req.index, entry_size, cp
+                        req.index,
+                        entry_size,
+                        cp
                     );
                     bytes_written.store(entry_size, Ordering::SeqCst);
                     complete.store(true, Ordering::SeqCst);
@@ -178,7 +179,9 @@ fn worker(rx: mpsc::Receiver<ReadRequest>, path: PathBuf, _names: Vec<String>, s
             // Start background extraction
             tracing::info!(
                 "RAR: starting background extraction for entry {} ({} bytes) to {:?}",
-                req.index, entry_size, cp
+                req.index,
+                entry_size,
+                cp
             );
 
             let bw = bytes_written.clone();
@@ -274,7 +277,8 @@ fn extract_to_cache(
             complete.store(true, Ordering::SeqCst);
             tracing::info!(
                 "RAR: extraction complete for entry {} -> {:?}",
-                target, cache_path
+                target,
+                cache_path
             );
             return;
         } else {
@@ -343,9 +347,8 @@ fn read_from_cache(cache: &EntryCache, offset: u64, length: u64) -> Result<Vec<u
         crate::error::Error::ArchiveError(format!("Open cache file {:?}: {}", cache.cache_path, e))
     })?;
 
-    file.seek(SeekFrom::Start(offset)).map_err(|e| {
-        crate::error::Error::ArchiveError(format!("Seek cache file: {}", e))
-    })?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| crate::error::Error::ArchiveError(format!("Seek cache file: {}", e)))?;
 
     let mut data = vec![0u8; actual_length];
     let mut total_read = 0;
